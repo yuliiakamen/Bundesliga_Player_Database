@@ -1,0 +1,236 @@
+SELECT * FROM url('https://raw.githubusercontent.com/yuliiakamen/Bundesliga_Player_Database/refs/heads/main/bundesliga_player.csv', CSVWithNames)
+LIMIT 10;
+
+--1. Вивести топ-3 клуби із найдорожчим захистом (Defender-*)
+SELECT 
+    club,
+    sum(price) AS total_defense_value,
+    count() AS defenders_count
+FROM url('https://raw.githubusercontent.com/yuliiakamen/Bundesliga_Player_Database/refs/heads/main/bundesliga_player.csv', CSVWithNames)
+WHERE position LIKE 'Defender%'
+GROUP BY club
+ORDER BY total_defense_value DESC
+LIMIT 3;
+
+
+--2. У розрізі клубу та гравця порахувати, скільки гравців підписало контракт із клубом після нього
+SELECT 
+    club,
+    name,
+    joined_club,
+    count() OVER (
+        PARTITION BY club 
+        ORDER BY toDate(joined_club) 
+        RANGE BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING
+    ) AS players_joined_after
+FROM url(
+    'https://raw.githubusercontent.com/yuliiakamen/Bundesliga_Player_Database/refs/heads/main/bundesliga_player.csv', 
+    CSVWithNames
+)
+ORDER BY club ASC, joined_club ASC;
+
+--3. Вибрати клуби, де середня вартість французьких гравців більша за 5 млн
+
+SELECT 
+    club,
+    avg(price) AS avg_french_price,
+    count() AS french_players_count
+FROM url(
+    'https://raw.githubusercontent.com/yuliiakamen/Bundesliga_Player_Database/refs/heads/main/bundesliga_player.csv', 
+    CSVWithNames
+)
+WHERE nationality LIKE '%France%'
+GROUP BY club
+HAVING avg_french_price > 5
+ORDER BY avg_french_price DESC;
+
+--4. Вибрати клуби, де частка німців вища за 90%
+SELECT 
+    club,
+    count() AS total_players,
+    sum(nationality LIKE '%Germany%') AS german_players,
+    avg(nationality LIKE '%Germany%') * 100 AS german_share
+FROM url(
+    'https://raw.githubusercontent.com/yuliiakamen/Bundesliga_Player_Database/refs/heads/main/bundesliga_player.csv', 
+    CSVWithNames
+)
+GROUP BY club
+HAVING german_share > 90
+ORDER BY german_share DESC, total_players DESC;
+
+--5. Вибрати найдорожчого у своєму віці (на виході ім'я + вартість)
+SELECT 
+    age,
+    name,
+    price
+FROM (
+    SELECT 
+        age,
+        name,
+        price,
+        row_number() OVER (PARTITION BY age ORDER BY price DESC) AS rn
+    FROM url(
+        'https://raw.githubusercontent.com/yuliiakamen/Bundesliga_Player_Database/refs/heads/main/bundesliga_player.csv', 
+        CSVWithNames
+    )
+)
+WHERE rn = 1
+ORDER BY age ASC
+
+--6. Вибрати гравців, з вартістю у 1.5 рази більше, ніж у середньому за своєю позицією
+WITH player_metrics AS (
+    SELECT 
+        name,
+        club,
+        position,
+        price,
+        avg(price) OVER (PARTITION BY position) AS avg_price_for_position
+    FROM url(
+        'https://raw.githubusercontent.com/yuliiakamen/Bundesliga_Player_Database/refs/heads/main/bundesliga_player.csv', 
+        CSVWithNames
+    )
+)
+SELECT 
+    name,
+    club,
+    position,
+    price,
+    round(avg_price_for_position, 2) AS avg_position_price,
+    round(price / avg_price_for_position, 2) AS price_to_avg_ratio
+FROM player_metrics
+WHERE price > 1.5 * avg_price_for_position
+ORDER BY price_to_avg_ratio DESC;
+
+--7. На якій позиції найважче отримати контракт з будь-якою компанією (напприклад, puma, adidas)
+SELECT 
+    position,
+    count() AS total_players,
+    -- Рахуємо тих, у кого немає контракту (пусте поле або пропуск)
+    sum(outfitter = '' OR outfitter IS NULL) AS players_without_brand,
+    -- Знаходимо відсоток "безконтрактних"
+    round(avg(outfitter = '' OR outfitter IS NULL) * 100, 2) AS no_brand_share_percentage
+FROM url(
+    'https://raw.githubusercontent.com/yuliiakamen/Bundesliga_Player_Database/refs/heads/main/bundesliga_player.csv', 
+    CSVWithNames
+)
+GROUP BY position
+-- Виводимо спочатку ті позиції, де цей відсоток найбільший (тобто контракти отримати найважче)
+ORDER BY no_brand_share_percentage DESC;
+
+--8. Порахувати, в якій команді найперше закінчиться контракт у 5 гравців 
+WITH ranked_contracts AS (
+    SELECT 
+        club,
+        name,
+        contract_expires AS expiry_date,
+        row_number() OVER (PARTITION BY club ORDER BY expiry_date ASC) AS player_rank
+    FROM url(
+        'https://raw.githubusercontent.com/yuliiakamen/Bundesliga_Player_Database/refs/heads/main/bundesliga_player.csv', 
+        CSVWithNames
+    )
+    -- Відсікаємо порожні або застарілі дати, порівнюючи Date з Date
+    WHERE isNotNull(contract_expires) AND contract_expires > toDate('2020-01-01')
+)
+SELECT 
+    club,
+    expiry_date AS fifth_player_contract_end
+FROM ranked_contracts
+WHERE player_rank = 5
+ORDER BY fifth_player_contract_end ASC, club ASC
+LIMIT 1;
+
+--9. У якому віці гравці здебільшого виходять на пік своєї вартості
+SELECT 
+    age,
+    count() AS total_players,
+    round(avg(price), 2) AS avg_current_price,
+    round(avg(max_price), 2) AS avg_historical_peak
+FROM url(
+    'https://raw.githubusercontent.com/yuliiakamen/Bundesliga_Player_Database/refs/heads/main/bundesliga_player.csv', 
+    CSVWithNames
+)
+GROUP BY age
+-- Залишаємо вікові групи, де є репрезентативна вибірка гравців
+HAVING total_players > 5
+ORDER BY avg_current_price DESC
+LIMIT 5;
+
+--10. У якої команди найзіграніший склад (найдовше грають разом)
+SELECT 
+    club,
+    count() AS total_players,
+    -- Рахуємо середню кількість днів, яку гравці провели в клубі з моменту підписання
+    round(avg(dateDiff('day', contract_expires - INTERVAL 3 YEAR, contract_expires))) AS avg_days_in_club_estimated, -- або відносно фіксованої дати:
+    round(avg(dateDiff('day', joined_club, toDate('2023-06-30')))) AS avg_days_together
+FROM url(
+    'https://raw.githubusercontent.com/yuliiakamen/Bundesliga_Player_Database/refs/heads/main/bundesliga_player.csv', 
+    CSVWithNames
+)
+-- Відсікаємо дублі та команди з нерепрезентативним складом (менше 15 гравців)
+GROUP BY club
+HAVING total_players >= 15
+ORDER BY avg_days_together DESC
+LIMIT 3;
+
+--11. У яких командах є тезки
+WITH extracted_first_names AS (
+    SELECT 
+        club,
+        name,
+        -- coalesce() перетворює тип з Nullable(String) на звичайний String, 
+        -- що дозволяє splitByChar безпечно повернути чистий Array(String)
+        splitByChar(' ', coalesce(name, ''))[1] AS first_name
+    FROM url(
+        'https://raw.githubusercontent.com/yuliiakamen/Bundesliga_Player_Database/refs/heads/main/bundesliga_player.csv', 
+        CSVWithNames
+    )
+),
+grouped_names AS (
+    SELECT 
+        club,
+        first_name,
+        count() AS names_count,
+        groupArray(name) AS players
+    FROM extracted_first_names
+    -- Відсікаємо порожні значення, якщо вони були в оригінальних даних
+    WHERE first_name != '' AND isNotNull(name)
+    GROUP BY club, first_name
+    HAVING names_count > 1
+)
+SELECT 
+    club,
+    first_name AS name_duplicate,
+    names_count,
+    arrayStringConcat(players, ', ') AS teammates_with_same_name
+FROM grouped_names
+ORDER BY club ASC;
+
+--12. Вивести команди, де топ-3 гравці займають 50% платіжної відомості
+WITH club_analytics AS (
+    SELECT 
+        club,
+        -- Рахуємо загальну вартість команди
+        sum(price) AS total_club_value,
+        -- Рахуємо кількість гравців
+        count() AS total_players,
+        -- Збираємо всі ціни гравців клубу в один масив і сортуємо їх за спаданням
+        arraySort(x -> -x, groupArray(price)) AS all_prices_sorted
+    FROM url(
+        'https://raw.githubusercontent.com/yuliiakamen/Bundesliga_Player_Database/refs/heads/main/bundesliga_player.csv', 
+        CSVWithNames
+    )
+    WHERE price IS NOT NULL AND price > 0 AND club != ''
+    GROUP BY club
+)
+SELECT 
+    club,
+    total_players,
+    round(total_club_value, 2) AS total_value_mln,
+    -- Беремо перші 3 елементи з відсортованого масиву масиву (це і є топ-3 ціни) та сумуємо їх
+    round(all_prices_sorted[1] + all_prices_sorted[2] + all_prices_sorted[3], 2) AS top3_value_mln,
+    -- Рахуємо відсоток
+    round((top3_value_mln / total_club_value) * 100, 2) AS top3_share_percentage
+FROM club_analytics
+-- Ставимо мінімальний фільтр (наприклад, більше 25%), щоб точно побачити всі основні команди
+WHERE total_players >= 15 AND top3_share_percentage >= 25
+ORDER BY top3_share_percentage DESC;
